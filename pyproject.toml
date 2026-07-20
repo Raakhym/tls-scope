@@ -1,0 +1,13 @@
+[project]
+name = "tls-traffic-analyzer"
+version = "1.0.0"
+description = "Real-time TLS/SSL/QUIC traffic analyzer powered by TShark"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "TLS Traffic Analyzer" }]
+
+[project.scripts]
+tls-analyzer = "tls_analyzer.__main__:main"
+
+[tool.unittest]
+start-directory = "tests"

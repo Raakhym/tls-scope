@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#081018">
+  <title>TLS Scope — Traffic Analyzer</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="TLS Scope, главная">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span><b>TLS SCOPE</b><small>traffic intelligence</small></span>
+      </a>
+      <div class="capture-summary" aria-live="polite">
+        <span id="captureDot" class="status-dot"></span>
+        <span><b id="captureTitle">Захват остановлен</b><small id="captureSubtitle">Выберите источник трафика</small></span>
+      </div>
+      <div class="top-actions">
+        <button id="openCapture" class="button primary" type="button">Настроить захват</button>
+        <button id="stopCapture" class="button danger hidden" type="button">Остановить</button>
+        <div class="export-wrap">
+          <button id="exportToggle" class="button icon-button" type="button" aria-label="Экспорт" aria-expanded="false">⇩</button>
+          <div id="exportMenu" class="menu hidden">
+            <a href="/api/export/sessions.csv">Сессии · CSV</a>
+            <a href="/api/export/sessions.json">Сессии · JSON</a>
+            <button id="showCaptures" type="button">Файлы PCAPNG</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <nav class="rail" aria-label="Разделы">
+      <button class="rail-button active" type="button" data-tab="overview" aria-label="Обзор"><span>⌁</span><small>Обзор</small></button>
+      <button class="rail-button" type="button" data-tab="sessions" aria-label="Сессии"><span>⇄</span><small>Сессии</small></button>
+      <button class="rail-button" type="button" data-tab="trace" aria-label="Трейс"><span>≋</span><small>Трейс</small></button>
+      <button class="rail-button" type="button" data-tab="about" aria-label="О системе"><span>i</span><small>О системе</small></button>
+      <div class="rail-spacer"></div>
+      <button id="resetData" class="rail-button" type="button" aria-label="Очистить данные"><span>↺</span><small>Очистить</small></button>
+    </nav>
+
+    <main class="workspace">
+      <section id="overviewTab" class="tab-page active" data-page="overview">
+        <div class="page-heading">
+          <div><p class="eyebrow">LIVE TELEMETRY</p><h1>Поток защищённого трафика</h1></div>
+          <div class="clock"><span id="liveClock">—</span><small>LOCAL TIME</small></div>
+        </div>
+
+        <div class="stats-grid" aria-label="Сводная статистика">
+          <article class="metric"><span class="metric-icon up">↑</span><div><small>UPLINK</small><strong id="uplinkRate">0 бит/с</strong><em id="uplinkBytes">исходящий поток</em></div></article>
+          <article class="metric"><span class="metric-icon down">↓</span><div><small>DOWNLINK</small><strong id="downlinkRate">0 бит/с</strong><em id="downlinkBytes">входящий поток</em></div></article>
+          <article class="metric"><span class="metric-icon neutral">⇄</span><div><small>СЕССИИ</small><strong id="sessionCount">0</strong><em id="protocolSplit">нет данных</em></div></article>
+          <article class="metric"><span class="metric-icon alert">!</span><div><small>ТРЕБУЮТ ВНИМАНИЯ</small><strong id="riskCount">0</strong><em id="safeCount">0 безопасных</em></div></article>
+        </div>
+
+        <section class="panel flow-panel">
+          <div class="panel-head">
+            <div><h2>Карта потоков</h2><p>Двунаправленные сессии, склеенные по 5-tuple</p></div>
+            <div class="legend"><span><i class="up"></i>uplink</span><span><i class="down"></i>downlink</span><span><i class="risk"></i>риск</span></div>
+          </div>
+          <div class="flow-stage">
+            <svg id="flowSvg" viewBox="0 0 1000 310" role="img" aria-label="Потоки между ноутбуком и удалёнными серверами">
+              <defs>
+                <filter id="glow"><feGaussianBlur stdDeviation="3" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+                <linearGradient id="coreFill" x1="0" x2="1"><stop stop-color="#142b38"/><stop offset="1" stop-color="#0c1d29"/></linearGradient>
+              </defs>
+              <g class="laptop-node" transform="translate(70 104)">
+                <rect width="170" height="102" rx="12"></rect>
+                <path d="M28 74h114M36 25h98v49H36z"></path>
+                <circle cx="85" cy="50" r="8"></circle>
+                <text x="85" y="124" text-anchor="middle" class="node-title">ЭТОТ НОУТБУК</text>
+                <text id="localIpLabel" x="85" y="143" text-anchor="middle" class="node-sub">local endpoint</text>
+              </g>
+              <g class="core-node" transform="translate(405 101)">
+                <rect width="190" height="108" rx="54" fill="url(#coreFill)"></rect>
+                <circle cx="50" cy="54" r="24"></circle><circle cx="50" cy="54" r="9"></circle>
+                <text x="84" y="47" class="node-title">SESSION</text><text x="84" y="65" class="node-title">CORRELATOR</text>
+                <text id="corePackets" x="95" y="129" text-anchor="middle" class="node-sub">0 packets</text>
+              </g>
+              <g id="flowRoutes"></g>
+              <g id="remoteNodes"></g>
+              <g id="flowPulses"></g>
+              <text x="305" y="82" text-anchor="middle" class="lane-label">UPLINK →</text>
+              <text x="305" y="239" text-anchor="middle" class="lane-label">← DOWNLINK</text>
+              <text x="720" y="26" text-anchor="middle" class="lane-label">REMOTE ENDPOINTS</text>
+            </svg>
+          </div>
+          <div class="rate-strip">
+            <div><span class="live-pulse"></span><b>LIVE RATE</b><small>последние 60 секунд</small></div>
+            <canvas id="rateCanvas" width="900" height="92" aria-label="График uplink и downlink"></canvas>
+          </div>
+        </section>
+
+        <section class="panel compact-table">
+          <div class="panel-head">
+            <div><h2>Активные сессии</h2><p>Последние соединения с TLS/QUIC-метаданными</p></div>
+            <button class="text-button" type="button" data-go="sessions">Все сессии →</button>
+          </div>
+          <div class="table-scroll"><table><thead><tr><th>Статус</th><th>SNI / сервер</th><th>Протокол</th><th>TLS</th><th>ALPN</th><th>Uplink</th><th>Downlink</th><th>Последний пакет</th></tr></thead><tbody id="overviewSessions"></tbody></table></div>
+          <div id="overviewEmpty" class="empty-state"><span>⌁</span><b>Ожидаю трафик</b><p>Запустите demo или выберите сетевой интерфейс.</p></div>
+        </section>
+      </section>
+
+      <section id="sessionsTab" class="tab-page" data-page="sessions">
+        <div class="page-heading"><div><p class="eyebrow">SESSION CORRELATION</p><h1>TLS / SSL / QUIC сессии</h1></div></div>
+        <div class="filterbar">
+          <label class="search"><span>⌕</span><input id="sessionSearch" type="search" placeholder="SNI, IP, порт, ALPN…"></label>
+          <div class="chips" id="sessionChips"><button class="chip active" data-risk="all" type="button">Все</button><button class="chip" data-risk="risky" type="button">С риском</button><button class="chip" data-risk="safe" type="button">Без риска</button></div>
+          <span id="sessionResultCount" class="result-count">0 сессий</span>
+        </div>
+        <section class="panel session-table-panel">
+          <div class="table-scroll"><table><thead><tr><th>Risk</th><th>5-tuple</th><th>SNI</th><th>Protocol</th><th>Version</th><th>ALPN</th><th>Cipher</th><th>↑ / ↓</th><th>State</th></tr></thead><tbody id="sessionTable"></tbody></table></div>
+          <div id="sessionsEmpty" class="empty-state"><span>⇄</span><b>Сессий пока нет</b><p>Данные появятся после первого пакета.</p></div>
+        </section>
+      </section>
+
+      <section id="traceTab" class="tab-page" data-page="trace">
+        <div class="page-heading"><div><p class="eyebrow">PACKET TRACE</p><h1>Трейс пакетов</h1></div><div class="trace-counter"><b id="packetCount">0</b><small>PACKETS</small></div></div>
+        <div class="filterbar wireshark-filter">
+          <span class="filter-prompt">display:</span><input id="packetSearch" type="search" placeholder="tls · quic · 1.2.3.4 · example.com">
+          <div class="chips" id="protocolChips"><button class="chip active" data-proto="all" type="button">ALL</button><button class="chip" data-proto="TLS" type="button">TLS</button><button class="chip" data-proto="QUIC" type="button">QUIC</button><button class="chip" data-proto="TCP" type="button">TCP</button></div>
+        </div>
+        <section class="panel trace-panel">
+          <div class="table-scroll"><table class="trace-table"><thead><tr><th>No.</th><th>Time</th><th>Dir</th><th>Source</th><th>Destination</th><th>Protocol</th><th>Length</th><th>Info</th></tr></thead><tbody id="packetTable"></tbody></table></div>
+          <div id="traceEmpty" class="empty-state"><span>≋</span><b>Трейс пуст</b><p>Здесь появятся пакеты в реальном времени.</p></div>
+        </section>
+      </section>
+
+      <section id="aboutTab" class="tab-page" data-page="about">
+        <div class="page-heading"><div><p class="eyebrow">IMPLEMENTATION NOTES</p><h1>Как устроен анализатор</h1></div></div>
+        <div class="about-grid">
+          <article class="panel explainer"><span>01</span><h2>Capture</h2><p>Npcap передаёт кадры в TShark. BPF-фильтр ограничивает захват, display filter оставляет TLS, QUIC и типичные HTTPS-порты.</p></article>
+          <article class="panel explainer"><span>02</span><h2>Dissection</h2><p>TShark декодирует ClientHello и ServerHello: SNI, ALPN, версию, cipher suite и QUIC version.</p></article>
+          <article class="panel explainer"><span>03</span><h2>Correlation</h2><p>Нормализованный 5-tuple склеивает uplink и downlink в одну сессию. Локальный endpoint определяет направление.</p></article>
+          <article class="panel explainer"><span>04</span><h2>Risk engine</h2><p>X.509 DER разбирается локально. Проверяются сроки, имя, issuer/subject, подпись, размер ключа, версия TLS и шифр.</p></article>
+        </div>
+        <section class="panel limitation"><h2>TLS 1.3 и QUIC: важное ограничение</h2><p>Сертификат сервера передаётся после ServerHello уже в зашифрованной части handshake. Пассивно видны 5-tuple, SNI, ALPN и версия; для сертификата нужен <code>SSLKEYLOGFILE</code> от клиентского приложения. Это свойство протокола, а не ограничение UI.</p><div id="environmentInfo" class="env-list"></div></section>
+      </section>
+    </main>
+
+    <aside id="detailPanel" class="detail-panel hidden" aria-label="Детали сессии">
+      <div class="detail-head"><div><p class="eyebrow">SESSION INSPECTOR</p><h2 id="detailTitle">Сессия</h2></div><button id="closeDetail" class="icon-button button" type="button" aria-label="Закрыть">×</button></div>
+      <div id="detailContent"></div>
+    </aside>
+  </div>
+
+  <dialog id="captureDialog">
+    <form method="dialog" class="dialog-card" id="captureForm">
+      <div class="dialog-head"><div><p class="eyebrow">CAPTURE SOURCE</p><h2>Запуск анализатора</h2></div><button id="closeCaptureDialog" class="button icon-button" type="button" aria-label="Закрыть">×</button></div>
+      <div class="mode-choice">
+        <label><input type="radio" name="mode" value="demo" checked><span><b>Demo</b><small>Синтетический TLS/QUIC поток</small></span></label>
+        <label><input type="radio" name="mode" value="live"><span><b>Live interface</b><small>Npcap + TShark, реальные пакеты</small></span></label>
+      </div>
+      <div id="liveSettings" class="form-grid disabled">
+        <label><span>Интерфейс</span><select id="interfaceSelect" disabled><option value="">Загрузка интерфейсов…</option></select></label>
+        <label><span>Локальный IP <em>optional</em></span><input id="localAddress" disabled placeholder="Определяется автоматически"></label>
+        <label class="wide"><span>Capture filter · BPF</span><input id="captureFilter" disabled value="tcp or udp"></label>
+        <label class="wide"><span>Display filter · Wireshark</span><input id="displayFilter" disabled value="tls or quic or tcp.port == 443 or udp.port == 443"></label>
+        <label class="wide"><span>SSLKEYLOGFILE <em>optional, TLS 1.3 / QUIC cert</em></span><input id="keylogFile" disabled placeholder="C:\temp\sslkeys.log"></label>
+      </div>
+      <div id="captureWarning" class="notice hidden"></div>
+      <div class="dialog-actions"><button id="cancelCaptureDialog" class="button" type="button">Отмена</button><button id="startCapture" class="button primary" type="submit" value="default">Начать захват</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="capturesDialog"><div class="dialog-card"><div class="dialog-head"><div><p class="eyebrow">PCAP ARCHIVE</p><h2>Файлы захвата</h2></div><button id="closeCaptures" class="button icon-button" type="button">×</button></div><div id="captureFiles" class="capture-files"></div></div></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.agents/
+.codex/
+work/
+runtime*/
+*.pcap
+*.pcapng
+*.keylog
+*.log
