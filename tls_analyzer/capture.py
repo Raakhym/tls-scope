@@ -71,8 +71,10 @@ class TsharkCapture:
         self.tshark_path = find_tshark(tshark_path)
         self.status_callback = status_callback or (lambda _: None)
         self.process: subprocess.Popen[str] | None = None
+        self.archive_process: subprocess.Popen[str] | None = None
         self.thread: threading.Thread | None = None
         self.stderr_thread: threading.Thread | None = None
+        self.archive_stderr_thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self.last_error = ""
@@ -164,9 +166,6 @@ class TsharkCapture:
             capture_filter or "tcp or udp",
             "-Y",
             display_filter or "tls or quic or tcp.port == 443 or udp.port == 443",
-            "-w",
-            str(capture_path),
-            "-P",
             "-T",
             "fields",
             "-E",
@@ -186,6 +185,26 @@ class TsharkCapture:
             command.extend(["-e", name])
         return command, fields, capture_path
 
+    def build_archive_command(
+        self,
+        interface: str,
+        capture_filter: str,
+        capture_path: Path,
+    ) -> list[str]:
+        if not self.tshark_path:
+            raise FileNotFoundError("tshark не найден. Установите Wireshark с Npcap или включите demo-режим.")
+        return [
+            self.tshark_path,
+            "-n",
+            "-q",
+            "-i",
+            interface,
+            "-f",
+            capture_filter or "tcp or udp",
+            "-w",
+            str(capture_path),
+        ]
+
     def start(
         self,
         interface: str,
@@ -199,15 +218,16 @@ class TsharkCapture:
             command, fields, capture_path = self.build_command(
                 interface, capture_filter, display_filter, keylog_file
             )
+            archive_command = self.build_archive_command(interface, capture_filter, capture_path)
             flags = WINDOWS_NO_WINDOW if os.name == "nt" else 0
             self._stop.clear()
             self.last_error = ""
             self.packet_count = 0
             self.interface = interface
             self.capture_file = capture_path.name
-            self.process = subprocess.Popen(
-                command,
-                stdout=subprocess.PIPE,
+            self.archive_process = subprocess.Popen(
+                archive_command,
+                stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
@@ -215,11 +235,38 @@ class TsharkCapture:
                 bufsize=1,
                 creationflags=flags,
             )
+            try:
+                self.process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    creationflags=flags,
+                )
+            except BaseException:
+                self._terminate_process(self.archive_process)
+                self.archive_process = None
+                raise
             parser = TsharkRowParser(fields)
             self.thread = threading.Thread(target=self._consume, args=(parser,), daemon=True, name="tshark-reader")
-            self.stderr_thread = threading.Thread(target=self._consume_stderr, daemon=True, name="tshark-stderr")
+            self.stderr_thread = threading.Thread(
+                target=self._consume_stderr,
+                args=(self.process, "tshark"),
+                daemon=True,
+                name="tshark-stderr",
+            )
+            self.archive_stderr_thread = threading.Thread(
+                target=self._consume_stderr,
+                args=(self.archive_process, "tshark archive"),
+                daemon=True,
+                name="tshark-archive-stderr",
+            )
             self.thread.start()
             self.stderr_thread.start()
+            self.archive_stderr_thread.start()
         self.status_callback(self.status())
 
     def _consume(self, parser: TsharkRowParser) -> None:
@@ -236,14 +283,20 @@ class TsharkCapture:
                         self.packet_count += 1
                         self.engine.ingest(packet)
                 except (ValueError, UnicodeError) as exc:
-                    self.last_error = f"Ошибка разбора пакета: {exc}"
+                    self._set_error(f"Ошибка разбора пакета: {exc}", overwrite=True)
         finally:
-            if not self._stop.is_set() and process.poll() not in (None, 0):
-                self.last_error = self.last_error or f"tshark завершился с кодом {process.returncode}"
+            return_code = process.wait()
+            if not self._stop.is_set():
+                message = (
+                    f"tshark завершился с кодом {return_code}"
+                    if return_code
+                    else "tshark неожиданно завершил live capture"
+                )
+                self._set_error(message)
+                self._terminate_process(self.archive_process)
             self.status_callback(self.status())
 
-    def _consume_stderr(self) -> None:
-        process = self.process
+    def _consume_stderr(self, process: subprocess.Popen[str] | None, source: str) -> None:
         if not process or not process.stderr:
             return
         messages: list[str] = []
@@ -252,26 +305,52 @@ class TsharkCapture:
             if text and not text.startswith("Capturing on") and not text.endswith("packets captured"):
                 messages.append(text)
                 messages = messages[-4:]
-        if messages and process.poll() not in (None, 0):
-            self.last_error = " | ".join(messages)
+        return_code = process.wait()
+        if messages and not self._stop.is_set() and return_code != 0:
+            detail = " | ".join(messages)
+            message = (
+                detail
+                if source == "tshark" and detail.lower().startswith("tshark:")
+                else f"{source}: {detail}"
+            )
+            self._set_error(message, overwrite=True)
+
+    def _set_error(self, message: str, overwrite: bool = False) -> None:
+        changed = False
+        with self._lock:
+            if overwrite or not self.last_error:
+                self.last_error = message
+                changed = True
+        if changed:
+            self.status_callback(self.status())
+
+    @staticmethod
+    def _terminate_process(process: subprocess.Popen[str] | None) -> None:
+        if not process or process.poll() is not None:
+            return
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
 
     def stop(self) -> None:
         with self._lock:
             process = self.process
+            archive_process = self.archive_process
             self._stop.set()
-            if process and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+            self._terminate_process(process)
+            self._terminate_process(archive_process)
             self.process = None
+            self.archive_process = None
         self.status_callback(self.status())
 
     def status(self) -> dict:
         return {
             "mode": "live",
             "running": self.running,
+            "archive_running": bool(self.archive_process and self.archive_process.poll() is None),
             "available": self.available,
             "tshark_path": self.tshark_path or "",
             "tshark_version": self.version() if self.available else "not installed",
